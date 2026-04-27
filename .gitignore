@@ -1,0 +1,37 @@
+# --- Secrets ---  NEVER commit these
+api_keys.env
+.env
+*.env
+secrets.toml
+.streamlit/secrets.toml
+service_account.json
+google_credentials.json
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Virtual environments ---
+venv/
+env/
+ENV/
+.venv/
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Streamlit cache ---
+.streamlit/cache/
+
+# --- Generated outputs ---
+*.pdf
+generated/
