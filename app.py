@@ -2026,13 +2026,44 @@ def activity_estimate_from_label(price_label: Optional[str]) -> float:
     return mapping.get(label, 50.0)
 
 
+def hotel_nightly_estimate(item: Dict[str, Any], nights: int) -> float:
+    """Return a nightly hotel estimate from the saved itinerary entry."""
+    nightly = midpoint_from_price_text(item.get("estimated_price_per_night_usd"))
+    if nightly > 0:
+        return nightly
+
+    # Fallback for older saved entries that may only have a trip-total label.
+    total = midpoint_from_price_text(item.get("estimated_total_price_usd"))
+    return total / max(1, nights) if total > 0 else 0.0
+
+
 def calculate_expected_total_cost() -> Dict[str, float]:
     itinerary = st.session_state.itinerary or {}
-    hotels = list(itinerary.get("accommodation", {}).values())
-    restaurants = list(itinerary.get("restaurants", {}).values())
-    activities = list(itinerary.get("activities", {}).values())
+    hotels_by_id = itinerary.get("accommodation", {}) or {}
 
-    hotel_total = sum(midpoint_from_price_text(item.get("estimated_total_price_usd")) for item in hotels)
+    # Preserve the order the user saved hotels in, then append any remaining entries.
+    ordered_hotels = [
+        hotels_by_id[hotel_id]
+        for hotel_id in st.session_state.get("saved_hotel_ids", [])
+        if hotel_id in hotels_by_id
+    ]
+    ordered_hotels += [item for hotel_id, item in hotels_by_id.items() if item not in ordered_hotels]
+
+    restaurants = list((itinerary.get("restaurants", {}) or {}).values())
+    activities = list((itinerary.get("activities", {}) or {}).values())
+
+    nights = max(1, get_trip_days())
+
+    # Important: multiple selected hotels are alternative / split-stay options.
+    # Count exactly one hotel per night, rather than charging every hotel for every night.
+    nightly_hotel_prices = [hotel_nightly_estimate(item, nights) for item in ordered_hotels]
+    nightly_hotel_prices = [price for price in nightly_hotel_prices if price > 0]
+    hotel_total = (
+        sum(nightly_hotel_prices[i % len(nightly_hotel_prices)] for i in range(nights))
+        if nightly_hotel_prices
+        else 0.0
+    )
+
     restaurant_total = sum(restaurant_estimate_from_label(item.get("price")) for item in restaurants)
     activity_total = sum(activity_estimate_from_label(item.get("price")) for item in activities)
     grand_total = hotel_total + restaurant_total + activity_total
@@ -3855,21 +3886,84 @@ elif st.session_state.phase == "summary":
         render_saved_choices_pdf_download()
 
     st.caption(
-        f"Estimated total includes currently saved stays, restaurant estimates, and activity cost estimates. "
+        f"Estimated total includes one saved hotel per night, restaurant estimates, and activity cost estimates. "
         f"Activity costs use provider pricing where available, otherwise conservative category-based estimates."
     )
     st.markdown("---")
 
+    accommodation_items = list((itinerary.get("accommodation", {}) or {}).values())
+    restaurant_items = list((itinerary.get("restaurants", {}) or {}).values())
+    activity_items = list((itinerary.get("activities", {}) or {}).values())
+
+    def render_summary_card(kind: str, item: Dict[str, Any], fallback: str, fields: List[tuple]) -> None:
+        with st.container(border=True):
+            cols = st.columns([1, 3])
+            with cols[0]:
+                image_urls = item.get("image_urls", []) or []
+                render_fixed_image(image_urls[0] if image_urls else None, height=155, summary=True)
+            with cols[1]:
+                render_item_title_with_reason(kind, item, fallback, summary=True)
+                for label, value_key, fallback_text in fields:
+                    render_labeled_value(label, item.get(value_key), fallback_text)
+
+                website = item.get("website")
+                maps = item.get("google_maps_uri")
+                link_parts = []
+                if website:
+                    link_parts.append(f"<a href='{escape(str(website), {'\"': '&quot;'})}' target='_blank'>Website</a>")
+                if maps:
+                    link_parts.append(f"<a href='{escape(str(maps), {'\"': '&quot;'})}' target='_blank'>Map</a>")
+                if link_parts:
+                    st.markdown(" · ".join(link_parts), unsafe_allow_html=True)
+
     st.markdown("### Hotels")
-    accommodation_items = list(itinerary.get("accommodation", {}).values())
     if accommodation_items:
         for item in accommodation_items:
-            with st.container(border=True):
-                cols = st.columns([1, 3])
-                with cols[0]:
-                    image_urls = item.get("image_urls", []) or []
-                    render_fixed_image(image_urls[0] if image_urls else None, height=155, summary=True)
-                with cols[1]:
-                    render_item_title_with_reason("hotel", item, "Hotel", summary=True)
-                    render_labeled_value("Expected price per night", item.get("estimated_price_per_night_usd"), "Price not available")
-                    render_labeled_value("Expected total price", item.get("estimated_total_price_usd"), "Total not available")
+            render_summary_card(
+                "hotel",
+                item,
+                "Hotel",
+                [
+                    ("Expected price per night", "estimated_price_per_night_usd", "Price not available"),
+                    ("Shown trip estimate", "estimated_total_price_usd", "Total not available"),
+                    ("Location", "town", "Location not available"),
+                    ("Reviews", "review_label", "Reviews not available"),
+                ],
+            )
+    else:
+        st.info("No hotels saved yet.")
+
+    st.markdown("### Restaurants")
+    if restaurant_items:
+        for item in restaurant_items:
+            render_summary_card(
+                "restaurant",
+                item,
+                "Restaurant",
+                [
+                    ("Expected price", "price", "Price not available"),
+                    ("Type", "spot_type", "Type not available"),
+                    ("Location", "town", "Location not available"),
+                    ("Reviews", "review_label", "Reviews not available"),
+                ],
+            )
+    else:
+        st.info("No restaurants saved yet.")
+
+    st.markdown("### Activities")
+    if activity_items:
+        for item in activity_items:
+            render_summary_card(
+                "activity",
+                item,
+                "Activity",
+                [
+                    ("Expected price", "price", "Price not available"),
+                    ("Type", "type", "Type not available"),
+                    ("Effort", "effort", "Effort not available"),
+                    ("Location", "town", "Location not available"),
+                    ("Reviews", "review_label", "Reviews not available"),
+                ],
+            )
+    else:
+        st.info("No activities saved yet.")
